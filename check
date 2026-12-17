@@ -34,6 +34,11 @@ def main() -> int:
             "This machine doesn't know who you are. Open it from the course's lesson page, then try again."
         )
 
+    # Your work is saved first, whatever comes of handing it in.
+    saved = subprocess.run([sys.executable, str(HERE / "start"), "--save-once"])
+    if saved.returncode:
+        print("Going on: it's handed in all the same.")
+
     print("Running the task's own tests...", flush=True)
     tests = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=folder)
     if tests.returncode:

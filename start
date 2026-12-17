@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Puts your saved work back, then keeps saving it:  ./start
+
+A machine closes 30 minutes after you close its tab, and the next one starts
+from the project's first copy. So this runs each time a machine starts: it
+fetches the work you saved on TheSkillSite and writes it into the tasks folder,
+then leaves a saver running that sends your changes once a minute. Only files
+in tasks/ that differ from the project's first copy are sent (committed or
+not), and only the kinds ./check hands in. The saver's notes are in
+~/.runcode/saver.log.
+"""
+
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+SITE = os.environ.get("COURSE_URL", "https://theskillsite.com").rstrip("/")
+SENT = (".py", ".md", ".toml")
+# A path TheSkillSite takes: up to six plain parts, none starting with a dot.
+PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}(/[A-Za-z0-9_][A-Za-z0-9._-]{0,99}){0,5}")
+EVERY = float(os.environ.get("SAVE_EVERY", "60"))
+# How often the saver asks again for saved work TheSkillSite didn't give at the start.
+FETCH_EVERY = float(os.environ.get("FETCH_EVERY", "30"))
+STATE = Path.home() / ".runcode"
+PID_FILE = STATE / "saver.pid"
+LOG = STATE / "saver.log"
+# The project's commit when this machine started: what "changed" is measured against, so committing changes nothing.
+BASE = STATE / "course-base"
+# Written once the saved work is back on this machine. Nothing is saved before that: it would replace the saved work.
+RESTORED = STATE / "course-restored"
+
+
+def main() -> int:
+    key = os.environ.get("COURSE_KEY")
+    if not key:
+        print("Not connected to a course: open this machine from the course's lesson page to have your work saved.")
+        return 0
+    if sys.argv[1:] == ["--save"]:
+        return saver(key)
+    if sys.argv[1:] == ["--save-once"]:
+        return save_once(key)
+    STATE.mkdir(parents=True, exist_ok=True)
+    if saving():
+        print("Your work is already being saved." if RESTORED.exists() else "Your saved work is on its way back.")
+        return 0
+    if not BASE.exists():
+        BASE.write_text(git("rev-parse", "HEAD").strip() + "\n")
+    if RESTORED.exists():
+        # Back already on this machine: putting it back again would undo newer changes.
+        start_saver()
+        print("Saving your work again, every minute.")
+        return 0
+    for attempt in range(3):
+        if attempt:
+            time.sleep(min(2.0, FETCH_EVERY))
+        kind, value = fetch(key)
+        if kind != "failed":
+            break
+    if kind == "refused":
+        print(f"Your work isn't saved on this machine: {value}")
+        return 0
+    if kind == "failed":
+        start_saver()
+        print(
+            "Your saved work isn't back yet, as TheSkillSite didn't answer. It comes back by itself within a few"
+            " minutes, and from then on your work is saved. Files you change meanwhile stay as you leave them."
+        )
+        return 1
+    written = restore(value)
+    RESTORED.touch()
+    start_saver()
+    print(f"Your saved work is back: {written} file{'' if written == 1 else 's'}." if written else "Nothing saved yet.")
+    print("\033[1mYour project is ready.\033[0m Open the TASK.md of the task your lesson names, in the tasks folder.")
+    return 0
+
+
+def fetch(key: str) -> tuple[str, object]:
+    """("files", {path: text}), ("refused", why) when the key or the place no longer counts, or ("failed", why)."""
+    try:
+        saved = ask(key, "GET")
+    except urllib.error.HTTPError as refused:
+        return ("refused" if refused.code in (401, 409) else "failed"), reason(refused)
+    except (OSError, ValueError) as failed:
+        return "failed", str(failed)
+    files = saved.get("files") if isinstance(saved, dict) else None
+    return "files", files if isinstance(files, dict) else {}
+
+
+def restore(files: dict) -> int:
+    """Write the saved files into tasks/, each only if its path is plain and no part of it is a link. A file the
+    learner has already changed on this machine is kept as it is."""
+    mine = {one["name"] for one in changed_files()}
+    written = 0
+    for name, content in sorted(files.items()):
+        target = target_of(name)
+        if target is None or not isinstance(content, str):
+            print(f"Skipped {name[:80]!r}: not a plain file in the tasks folder.")
+            continue
+        if name in mine:
+            print(f"Kept your own change to {name}.")
+            continue
+        try:
+            for folder in reversed(target.relative_to(HERE).parents[:-1]):
+                (HERE / folder).mkdir(exist_ok=True)
+                if (HERE / folder).is_symlink():
+                    raise OSError("a link")
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(content)
+            written += 1
+        except OSError as failed:
+            print(f"Skipped {name[:80]!r}: {failed}")
+    return written
+
+
+def target_of(name: str) -> Path | None:
+    if not isinstance(name, str) or not PATH.fullmatch(name) or not name.startswith("tasks/"):
+        return None
+    target = HERE
+    for part in name.split("/"):
+        target = target / part
+        if target.is_symlink():
+            return None
+    return target
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(HERE), *args], capture_output=True, check=True).stdout.decode(
+        "utf-8", "replace"
+    )
+
+
+def changed_files() -> list[dict]:
+    """The files in tasks/ that differ from the project's commit when this machine started, committed since or not,
+    and new ones, of the kinds ./check hands in."""
+    base = BASE.read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{40,64}", base):
+        raise ValueError(f"{BASE} doesn't name a commit")
+    listed = git("diff", "--name-only", "-z", "--no-renames", base, "--", "tasks")
+    listed += git("ls-files", "-z", "--others", "--exclude-standard", "--", "tasks")
+    found = []
+    for name in sorted(set(listed.split("\0"))):
+        path = HERE / name
+        hidden = any(part.startswith((".", "__pycache__")) for part in Path(name).parts)
+        if not name or hidden or not PATH.fullmatch(name) or path.suffix not in SENT:
+            continue
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            found.append({"name": name, "content": path.read_text(encoding="utf-8")})
+        except (OSError, UnicodeDecodeError):
+            continue
+    return found
+
+
+def saving() -> bool:
+    """Whether a saver is running: it holds a lock on its pid file for as long as it runs."""
+    try:
+        with open(PID_FILE) as pid_file:
+            fcntl.flock(pid_file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
+    return False
+
+
+def start_saver() -> None:
+    """Leave a saver running on its own, and wait until it has taken its lock, so a second ./start sees it."""
+    with open(LOG, "a") as log:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "--save"],
+            cwd=HERE,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=log,
+            start_new_session=True,
+        )
+    until = time.monotonic() + 5
+    while not saving() and time.monotonic() < until:
+        time.sleep(0.05)
+
+
+def saver(key: str) -> int:
+    STATE.mkdir(parents=True, exist_ok=True)
+    lock = open(PID_FILE, "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 0
+    lock.truncate(0)
+    lock.write(f"{os.getpid()}\n")
+    lock.flush()
+    if RESTORED.exists():
+        last = changed_files()
+    else:
+        note("Your saved work isn't back yet: asking TheSkillSite again.")
+        while True:
+            kind, value = fetch(key)
+            if kind == "refused":
+                note(f"TheSkillSite refused it: {value}")
+                return 0
+            if kind == "files":
+                break
+            time.sleep(FETCH_EVERY)
+        note(f"Your saved work is back: {restore(value)} files.")
+        RESTORED.touch()
+        # Save what is here now, with the changes made while it was away.
+        last = None
+    note("Saving your work every minute.")
+    while True:
+        if last is not None:
+            time.sleep(EVERY)
+        try:
+            now = changed_files()
+        except (OSError, ValueError, subprocess.CalledProcessError) as failed:
+            note(f"Couldn't look for changes: {failed}")
+            last = last or []
+            continue
+        if now == last:
+            continue
+        try:
+            ask(key, "PUT", {"files": now})
+            note(f"Saved {len(now)} changed file{'' if len(now) == 1 else 's'}.")
+            last = now
+        except urllib.error.HTTPError as refused:
+            note(f"TheSkillSite refused to save it ({refused.code}): {reason(refused)}")
+            if refused.code in (401, 409):
+                return 0
+            last = now if refused.code in (400, 413) else last or []
+        except (OSError, ValueError) as failed:
+            note(f"Couldn't reach TheSkillSite, trying again in a minute: {failed}")
+            last = last or []
+
+
+def save_once(key: str) -> int:
+    if not RESTORED.exists():
+        print("Your work wasn't saved: your saved work isn't back on this machine yet.", file=sys.stderr)
+        return 1
+    try:
+        ask(key, "PUT", {"files": changed_files()})
+    except urllib.error.HTTPError as refused:
+        print(f"Your work couldn't be saved just now: {reason(refused)}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        print("Your work couldn't be saved just now: TheSkillSite didn't answer.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def ask(key: str, method: str, body: dict | None = None) -> dict | None:
+    request = urllib.request.Request(
+        SITE + "/api/course/work",
+        method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "course-start/1",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        text = response.read()
+    return json.loads(text) if text else None
+
+
+def reason(refused: urllib.error.HTTPError) -> str:
+    try:
+        return json.load(refused)["message"]
+    except (ValueError, KeyError, TypeError):
+        return f"it answered {refused.code}."
+
+
+def note(words: str) -> None:
+    print(time.strftime("%Y-%m-%d %H:%M:%S ") + words, flush=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
