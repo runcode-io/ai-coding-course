@@ -1,0 +1,72 @@
+[
+  {
+    "number": 1001,
+    "bike": "C1",
+    "customer": "Ines Duarte",
+    "start": "2026-04-02 09:00",
+    "end": "2026-04-04 09:00",
+    "paid": 2400,
+    "returned": "2026-04-04 08:40",
+    "cancelled": false
+  },
+  {
+    "number": 1002,
+    "bike": "E1",
+    "customer": "Tom Achterberg",
+    "start": "2026-04-03 10:00",
+    "end": "2026-04-10 10:00",
+    "paid": 14000,
+    "returned": "2026-04-10 10:20",
+    "cancelled": false
+  },
+  {
+    "number": 1003,
+    "bike": "G1",
+    "customer": "Marta Lindqvist",
+    "start": "2026-04-11 09:00",
+    "end": "2026-04-13 09:00",
+    "paid": 15000,
+    "returned": "2026-04-14 11:00",
+    "cancelled": false
+  },
+  {
+    "number": 1004,
+    "bike": "C2",
+    "customer": "Sam Okafor",
+    "start": "2026-04-18 12:00",
+    "end": "2026-04-19 12:00",
+    "paid": 600,
+    "returned": null,
+    "cancelled": true
+  },
+  {
+    "number": 1005,
+    "bike": "K1",
+    "customer": "Ines Duarte",
+    "start": "2026-04-30 15:00",
+    "end": "2026-05-02 15:00",
+    "paid": 1200,
+    "returned": "2026-05-02 14:10",
+    "cancelled": false
+  },
+  {
+    "number": 1006,
+    "bike": "E2",
+    "customer": "Yusuf Demir",
+    "start": "2026-05-01 09:00",
+    "end": "2026-05-03 09:00",
+    "paid": 5600,
+    "returned": "2026-05-03 09:00",
+    "cancelled": false
+  },
+  {
+    "number": 1007,
+    "bike": "C1",
+    "customer": "Priya Nair",
+    "start": "2026-05-09 10:00",
+    "end": "2026-05-12 10:00",
+    "paid": 3600,
+    "returned": null,
+    "cancelled": false
+  }
+]

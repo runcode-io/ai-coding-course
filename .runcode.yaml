@@ -1,0 +1,7 @@
+# Runs in the first terminal of a new machine: onCreate once, onStart at every start.
+onCreate:
+  - sudo apt-get update -qq
+  - sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-pytest
+
+onStart:
+  - printf '\n\033[1mYour project is ready.\033[0m Open the TASK.md of the task your lesson names, in the tasks folder.\n\n'

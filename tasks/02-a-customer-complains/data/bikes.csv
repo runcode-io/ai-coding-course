@@ -1,0 +1,9 @@
+code,kind,name,in_repair
+C1,city,Blue city bike,no
+C2,city,Green city bike,no
+C3,city,Red city bike,yes
+E1,electric,Electric step-through,no
+E2,electric,Electric tourer,no
+K1,child,Small child's bike,no
+K2,child,Large child's bike,no
+G1,cargo,Cargo bike with a box,no
